@@ -1,0 +1,59 @@
+# Builds the Android APK. Runs when this branch is pushed, or by hand.
+name: Android APK
+
+on:
+  push:
+    branches: [apk-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Orca + Python for the phone. Needs an arm64 machine.
+  runtime:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: apps/android/runtime/build.sh
+      - run: sudo tar -C apps/android/build -cf runtime.tar runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime
+          path: runtime.tar
+          retention-days: 3
+
+  # The APK itself. The Android SDK tools need an x86 machine.
+  apk:
+    needs: runtime
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime
+      - run: mkdir -p apps/android/build && tar -C apps/android/build -xf runtime.tar
+      - run: npm ci
+        working-directory: frontend
+      - name: Android SDK parts
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0" "platforms;android-35" >/dev/null || true
+      - name: Stand-in for the macOS icon tool
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick >/dev/null
+          mkdir -p "$RUNNER_TEMP/bin"
+          printf '#!/bin/sh\n# sips -z H W in --out out\nexec convert "$4" -resize "$3x$2!" "$6"\n' > "$RUNNER_TEMP/bin/sips"
+          chmod +x "$RUNNER_TEMP/bin/sips"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: JAVA_HOME="$JAVA_HOME_21_X64" apps/android/build.sh
+        env:
+          PLATEFUL_APP_ID: io.github.joethebuilder.plateful
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Plateful-apk
+          path: apps/android/build/Plateful.apk
